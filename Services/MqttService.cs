@@ -1,0 +1,233 @@
+﻿using Crestron.SimplSharp;
+using MQTTnet;
+using MQTTnet.Client;
+using MQTTnet.Formatter;
+using Newtonsoft.Json.Linq;
+using Rmc4.MqttOccupancy.Domain;
+using System;
+using System.Collections.Generic;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Rmc4.MqttOccupancy.Services
+{
+    public enum MqttProtocol { V311, V500 }
+    public enum EventAction { Increment, Decrement, Connect, Trigger }
+
+    public sealed class MqttSettings
+    {
+        public string Host { get; set; }
+        public int Port { get; set; } = 8883;
+        public bool UseTls { get; set; } = true;
+        public string Username { get; set; }
+        public string Password { get; set; }
+        public MqttProtocol ProtocolVersion { get; set; } = MqttProtocol.V311;
+
+        // Axis event topics mapped to actions
+        public Dictionary<string, EventAction> EventTopics { get; } =
+            new Dictionary<string, EventAction>(StringComparer.Ordinal);
+
+        // Optional retained total topic
+        public string CurrentTotalTopic { get; set; }
+    }
+
+    public sealed class MqttService : IDisposable
+    {
+        public bool DebugMode { get; set; } = false;
+        private readonly MqttSettings _cfg;
+        private readonly OccupancyTracker _tracker;
+        private readonly IMqttClient _client;
+        private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+
+        public MqttService(MqttSettings cfg, OccupancyTracker tracker)
+        {
+            _cfg = cfg;
+            _tracker = tracker;
+            _client = new MqttFactory().CreateMqttClient();
+
+            _client.ApplicationMessageReceivedAsync += OnMessageAsync;
+            _client.DisconnectedAsync += async e =>
+            {
+                CrestronConsole.PrintLine($"[MQTT] Disconnected: {e.Reason}. Reconnecting in 3s...");
+                await Task.Delay(3000, _cts.Token).ConfigureAwait(false);
+                try { await ConnectAsync(_cts.Token).ConfigureAwait(false); } catch { }
+            };
+        }
+
+        public async Task StartAsync()
+        {
+            await ConnectAsync(_cts.Token).ConfigureAwait(false);
+
+            foreach (var kvp in _cfg.EventTopics)
+            {
+                await _client.SubscribeAsync(new MqttTopicFilterBuilder()
+                    .WithTopic(kvp.Key)
+                    .WithQualityOfServiceLevel(MQTTnet.Protocol.MqttQualityOfServiceLevel.ExactlyOnce)
+                    .Build()).ConfigureAwait(false);
+                CrestronConsole.PrintLine($"[MQTT] Subscribed: {kvp.Key}");
+            }
+
+            if (!string.IsNullOrEmpty(_cfg.CurrentTotalTopic))
+            {
+                await _client.SubscribeAsync(new MqttTopicFilterBuilder()
+                    .WithTopic(_cfg.CurrentTotalTopic)
+                    .WithQualityOfServiceLevel(MQTTnet.Protocol.MqttQualityOfServiceLevel.ExactlyOnce)
+                    .Build()).ConfigureAwait(false);
+                CrestronConsole.PrintLine($"[MQTT] Subscribed: {_cfg.CurrentTotalTopic}");
+            }
+
+            CrestronConsole.PrintLine("[MQTT] Connected + subscriptions active.");
+        }
+
+        private async Task ConnectAsync(CancellationToken ct)
+        {
+            var builder = new MqttClientOptionsBuilder()
+                .WithClientId("rmc4-" + Guid.NewGuid().ToString("N"))
+                .WithTcpServer(_cfg.Host, _cfg.Port)
+                .WithCleanSession()
+                .WithKeepAlivePeriod(TimeSpan.FromSeconds(45));
+
+            if (!string.IsNullOrEmpty(_cfg.Username))
+                builder = builder.WithCredentials(_cfg.Username, _cfg.Password);
+
+            // v4.3+ TLS API (no obsolete types)
+            builder = builder.WithTlsOptions(o =>
+            {
+                if (_cfg.UseTls)
+                {
+                    o.UseTls(true);
+                    o.WithSslProtocols(SslProtocols.Tls12);
+                    // In production keep these strict and ensure broker cert CN/SAN matches host. [8](https://github.com/anpin/cmqtt)
+                    o.WithAllowUntrustedCertificates(true);             // TEMP: accept untrusted
+                    o.WithIgnoreCertificateChainErrors(true);           // TEMP: accept self-signed
+                    o.WithIgnoreCertificateRevocationErrors(true);
+                    o.WithCertificateValidationHandler(_ => true);      // TEMP: accept all
+                    /*o.WithCertificateValidationHandler(ctx =>
+                    {
+                        try
+                        {
+                            // ctx.Certificate is the SERVER cert from Mosquitto
+                            var serverCert = new X509Certificate2(ctx.Certificate);
+
+                            // Load your private CA (PEM or DER). If PEM, ensure it is a single cert.
+                            var ca = new X509Certificate2(@"\NVRAM\certs\broker-ca.crt");
+
+                            using (var chain = new X509Chain())
+                            {
+                                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                                chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+                                chain.ChainPolicy.ExtraStore.Add(ca);
+
+                                var ok = chain.Build(serverCert);
+
+                                // Optional: enforce hostname match (recommended)
+                                // For test labs you can skip when connecting by IP that is in SAN.
+                                // Implement a simple check on serverCert.GetNameInfo(X509NameType.DnsName, false)
+
+                                return ok;
+                            }
+                        }
+                        catch { return false; }
+                    });*/
+                }
+                else
+                {
+                    o.UseTls(false);
+                }
+            });
+
+            builder = (_cfg.ProtocolVersion == MqttProtocol.V500)
+                ? builder.WithProtocolVersion(MqttProtocolVersion.V500)
+                : builder.WithProtocolVersion(MqttProtocolVersion.V311);
+
+            await _client.ConnectAsync(builder.Build(), ct).ConfigureAwait(false);
+        }
+
+        private async Task OnMessageAsync(MqttApplicationMessageReceivedEventArgs e)
+        {
+            try
+            {
+                var topic = e.ApplicationMessage.Topic ?? string.Empty;
+                
+                var payload = e.ApplicationMessage.PayloadSegment.Array == null
+                    ? string.Empty
+                    : Encoding.UTF8.GetString(
+                        e.ApplicationMessage.PayloadSegment.Array,
+                        e.ApplicationMessage.PayloadSegment.Offset,
+                        e.ApplicationMessage.PayloadSegment.Count);
+
+                // Optional retained total
+                if (!string.IsNullOrEmpty(_cfg.CurrentTotalTopic) &&
+                    topic.Equals(_cfg.CurrentTotalTopic, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (int.TryParse(payload.Trim(), out var v))
+                    {
+                        _tracker.Override(v);
+                        return;
+                    }
+                    var maybe = TryExtractIntFromJson(payload, "occupancy");
+                    if (maybe.HasValue) _tracker.Override(maybe.Value);
+                    return;
+                }
+                if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Message received on topic: {topic}");
+
+
+                // Axis events: only act when "message.data.active" == "1" (or true)  [9](https://www.nuget.org/packages/Crestron.SimplSharp.SDK.Library/)
+                bool becameActive = IsAxisActiveEvent(payload);
+                //if (!becameActive) return;        // remove filter for debugging
+
+                if (_cfg.EventTopics.TryGetValue(topic, out var action))
+                {
+                    if (action == EventAction.Increment) _tracker.Increment();
+                    else if (action == EventAction.Decrement) _tracker.Decrement();
+                    else if (action == EventAction.Connect) CrestronConsole.PrintLine("Camera Connected\r\n");
+                    else if (action == EventAction.Trigger) CrestronConsole.PrintLine("Test Triggered\r\n");
+                    //else _tracker.Decrement();
+                }
+            }
+            catch (Exception ex)
+            {
+                CrestronConsole.PrintLine("OnMessage error: " + ex.Message);
+            }
+
+            await Task.CompletedTask;
+        }
+
+        private static bool IsAxisActiveEvent(string json)
+        {
+            try
+            {
+                var jo = JObject.Parse(json);
+                var token = jo.SelectToken("message.data.active");
+                if (token == null) return false;
+
+                var s = token.ToString().Trim();
+                if (s == "1") return true;
+                if (bool.TryParse(s, out var b)) return b;
+            }
+            catch { /* ignore non‑JSON payloads */ }
+            return false;
+        }
+
+        private static int? TryExtractIntFromJson(string json, string propertyName)
+        {
+            try
+            {
+                var jo = JObject.Parse(json);
+                var t = jo.SelectToken(propertyName);
+                if (t != null && int.TryParse(t.ToString(), out var v)) return v;
+            }
+            catch { }
+            return null;
+        }
+
+        public void Dispose()
+        {
+            try { _cts.Cancel(); } catch { }
+            try { _client?.Dispose(); } catch { }
+        }
+    }
+}
