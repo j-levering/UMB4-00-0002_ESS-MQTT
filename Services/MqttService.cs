@@ -1,6 +1,7 @@
 ﻿using Crestron.SimplSharp;
 using MQTTnet;
 using MQTTnet.Client;
+using MQTTnet.Diagnostics;
 using MQTTnet.Formatter;
 using Newtonsoft.Json.Linq;
 using Rmc4.MqttOccupancy.Domain;
@@ -17,6 +18,13 @@ namespace Rmc4.MqttOccupancy.Services
     public enum MqttProtocol { V311, V500 }
     public enum EventAction { Increment, Decrement, Connect, Trigger }
 
+    public sealed class CameraEventTopic
+    {
+        public string CameraId { get; set; }
+        public string Topic { get; set; }
+        public EventAction Action { get; set; }
+    }
+
     public sealed class MqttSettings
     {
         public string Host { get; set; }
@@ -26,35 +34,74 @@ namespace Rmc4.MqttOccupancy.Services
         public string Password { get; set; }
         public MqttProtocol ProtocolVersion { get; set; } = MqttProtocol.V311;
 
-        // Axis event topics mapped to actions
-        public Dictionary<string, EventAction> EventTopics { get; } =
-            new Dictionary<string, EventAction>(StringComparer.Ordinal);
+        // Camera event topics: topic -> (cameraId, action)
+        public Dictionary<string, CameraEventTopic> EventTopics { get; } =
+            new Dictionary<string, CameraEventTopic>(StringComparer.Ordinal);
 
         // Optional retained total topic
         public string CurrentTotalTopic { get; set; }
+    }
+
+    public sealed class CrestronMqttLogger : IMqttNetLogger
+    {
+        public MqttNetLogLevel MinimumLogLevel { get; set; } = MqttNetLogLevel.Info;
+        public bool IsEnabled => true;
+
+        public void Publish(MqttNetLogLevel level, string source, string message, object[] parameters, Exception exception)
+        {
+            //if (level < MinimumLogLevel) return;
+
+            // Verbose sources (comment out to include all)
+            // if (source.Contains("PacketDispatcher") || source.Contains("MqttPacketBusyWait"))
+            //     return;
+
+            var logMessage = $"[MQTT] [{level}] {source}: {message}";
+            if (parameters != null && parameters.Length > 0)
+            {
+                logMessage = string.Format(logMessage, parameters);
+            }
+
+            CrestronConsole.PrintLine(logMessage);
+
+            if (exception != null)
+            {
+                CrestronConsole.PrintLine($"[MQTT] Exception: {exception.Message}");
+                if (exception.InnerException != null)
+                    CrestronConsole.PrintLine($"[MQTT] Inner: {exception.InnerException.Message}");
+            }
+        }
     }
 
     public sealed class MqttService : IDisposable
     {
         public bool DebugMode { get; set; } = false;
         private readonly MqttSettings _cfg;
-        private readonly OccupancyTracker _tracker;
+        private readonly AggregateOccupancyTracker _tracker;
         private readonly IMqttClient _client;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+        private readonly CrestronMqttLogger _logger;
 
-        public MqttService(MqttSettings cfg, OccupancyTracker tracker)
+        public MqttService(MqttSettings cfg, AggregateOccupancyTracker tracker)
         {
             _cfg = cfg;
             _tracker = tracker;
-            _client = new MqttFactory().CreateMqttClient();
+            _logger = new CrestronMqttLogger();
+            var factory = new MqttFactory(new CrestronMqttLogger());
+            _client = factory.CreateMqttClient();
 
             _client.ApplicationMessageReceivedAsync += OnMessageAsync;
             _client.DisconnectedAsync += async e =>
             {
-                CrestronConsole.PrintLine($"[MQTT] Disconnected: {e.Reason}. Reconnecting in 3s...");
+                CrestronConsole.PrintLine($"[MQTT] Disconnected: {e.Reason}. Reconnecting in 3s...\r\n");
                 await Task.Delay(3000, _cts.Token).ConfigureAwait(false);
                 try { await ConnectAsync(_cts.Token).ConfigureAwait(false); } catch { }
             };
+        }
+
+        public void SetLogLevel(MqttNetLogLevel level)
+        {
+            _logger.MinimumLogLevel = level;
+            CrestronConsole.PrintLine($"[MQTT] Log level set to: {level}\r\n");
         }
 
         public async Task StartAsync()
@@ -67,7 +114,7 @@ namespace Rmc4.MqttOccupancy.Services
                     .WithTopic(kvp.Key)
                     .WithQualityOfServiceLevel(MQTTnet.Protocol.MqttQualityOfServiceLevel.ExactlyOnce)
                     .Build()).ConfigureAwait(false);
-                CrestronConsole.PrintLine($"[MQTT] Subscribed: {kvp.Key}");
+                CrestronConsole.PrintLine($"[MQTT] Subscribed: {kvp.Key} (Camera: {kvp.Value.CameraId})");
             }
 
             if (!string.IsNullOrEmpty(_cfg.CurrentTotalTopic))
@@ -122,7 +169,7 @@ namespace Rmc4.MqttOccupancy.Services
                                 chain.ChainPolicy.ExtraStore.Add(ca);
 
                                 var ok = chain.Build(serverCert);
-
+                                CrestronConsole.PrintLine($"[MQTT] TLS cert validation result: {ok}");
                                 // Optional: enforce hostname match (recommended)
                                 // For test labs you can skip when connecting by IP that is in SAN.
                                 // Implement a simple check on serverCert.GetNameInfo(X509NameType.DnsName, false)
@@ -130,7 +177,11 @@ namespace Rmc4.MqttOccupancy.Services
                                 return ok;
                             }
                         }
-                        catch { return false; }
+                        catch 
+                        {
+                            CrestronConsole.PrintLine("[MQTT] TLS cert validation exception.");
+                            return false; 
+                        }
                     });*/
                 }
                 else
@@ -165,27 +216,32 @@ namespace Rmc4.MqttOccupancy.Services
                 {
                     if (int.TryParse(payload.Trim(), out var v))
                     {
-                        _tracker.Override(v);
+                        // This would be used to override from an external source
+                        CrestronConsole.PrintLine($"[MQTT] Total override received: {v}");
                         return;
                     }
                     var maybe = TryExtractIntFromJson(payload, "occupancy");
-                    if (maybe.HasValue) _tracker.Override(maybe.Value);
+                    if (maybe.HasValue)
+                    {
+                        CrestronConsole.PrintLine($"[MQTT] Total override received: {maybe.Value}");
+                    }
                     return;
                 }
+
                 if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Message received on topic: {topic}");
 
-
-                // Axis events: only act when "message.data.active" == "1" (or true)  [9](https://www.nuget.org/packages/Crestron.SimplSharp.SDK.Library/)
+                // Axis events: only act when "message.data.active" == "1" (or true)
                 bool becameActive = IsAxisActiveEvent(payload);
                 //if (!becameActive) return;        // remove filter for debugging
 
-                if (_cfg.EventTopics.TryGetValue(topic, out var action))
+                if (_cfg.EventTopics.TryGetValue(topic, out var eventTopic))
                 {
-                    if (action == EventAction.Increment) _tracker.Increment();
-                    else if (action == EventAction.Decrement) _tracker.Decrement();
-                    else if (action == EventAction.Connect) CrestronConsole.PrintLine("Camera Connected\r\n");
-                    else if (action == EventAction.Trigger) CrestronConsole.PrintLine("Test Triggered\r\n");
-                    //else _tracker.Decrement();
+                    var camera = _tracker.GetCamera(eventTopic.CameraId);
+
+                    if (eventTopic.Action == EventAction.Increment) camera.Increment();
+                    else if (eventTopic.Action == EventAction.Decrement) camera.Decrement();
+                    else if (eventTopic.Action == EventAction.Connect) CrestronConsole.PrintLine($"[MQTT] Camera {eventTopic.CameraId} connected\r\n");
+                    else if (eventTopic.Action == EventAction.Trigger) CrestronConsole.PrintLine($"[MQTT] Camera {eventTopic.CameraId} trigger\r\n");
                 }
             }
             catch (Exception ex)
