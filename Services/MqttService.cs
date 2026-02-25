@@ -1,6 +1,7 @@
 ﻿using Crestron.SimplSharp;
 using MQTTnet;
 using MQTTnet.Client;
+using MQTTnet.Diagnostics;
 using MQTTnet.Formatter;
 using Newtonsoft.Json.Linq;
 using Rmc4.MqttOccupancy.Domain;
@@ -33,7 +34,35 @@ namespace Rmc4.MqttOccupancy.Services
         // Optional retained total topic
         public string CurrentTotalTopic { get; set; }
     }
+    public sealed class CrestronMqttLogger : IMqttNetLogger
+    {
+        public MqttNetLogLevel MinimumLogLevel { get; set; } = MqttNetLogLevel.Info;
+        public bool IsEnabled => true;
 
+        public void Publish(MqttNetLogLevel level, string source, string message, object[] parameters, Exception exception)
+        {
+            //if (level < MinimumLogLevel) return;
+
+            // Verbose sources (comment out to include all)
+            // if (source.Contains("PacketDispatcher") || source.Contains("MqttPacketBusyWait"))
+            //     return;
+
+            var logMessage = $"[MQTT] [{level}] {source}: {message}";
+            if (parameters != null && parameters.Length > 0)
+            {
+                logMessage = string.Format(logMessage, parameters);
+            }
+
+            CrestronConsole.PrintLine(logMessage);
+
+            if (exception != null)
+            {
+                CrestronConsole.PrintLine($"[MQTT] Exception: {exception.Message}");
+                if (exception.InnerException != null)
+                    CrestronConsole.PrintLine($"[MQTT] Inner: {exception.InnerException.Message}");
+            }
+        }
+    }
     public sealed class MqttService : IDisposable
     {
         public bool DebugMode { get; set; } = false;
@@ -41,20 +70,29 @@ namespace Rmc4.MqttOccupancy.Services
         private readonly OccupancyTracker _tracker;
         private readonly IMqttClient _client;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+        private readonly CrestronMqttLogger _logger;
 
         public MqttService(MqttSettings cfg, OccupancyTracker tracker)
         {
             _cfg = cfg;
             _tracker = tracker;
-            _client = new MqttFactory().CreateMqttClient();
+            _logger = new CrestronMqttLogger();
+            var factory = new MqttFactory(new CrestronMqttLogger());
+            //_client = new MqttFactory().CreateMqttClient();
+            _client = factory.CreateMqttClient();
 
             _client.ApplicationMessageReceivedAsync += OnMessageAsync;
             _client.DisconnectedAsync += async e =>
             {
-                CrestronConsole.PrintLine($"[MQTT] Disconnected: {e.Reason}. Reconnecting in 3s...");
+                CrestronConsole.PrintLine($"[MQTT] Disconnected: {e.Reason}. Reconnecting in 3s...\r\n");
                 await Task.Delay(3000, _cts.Token).ConfigureAwait(false);
                 try { await ConnectAsync(_cts.Token).ConfigureAwait(false); } catch { }
             };
+        }
+        public void SetLogLevel(MqttNetLogLevel level)
+        {
+            _logger.MinimumLogLevel = level;
+            CrestronConsole.PrintLine($"[MQTT] Log level set to: {level}\r\n");
         }
 
         public async Task StartAsync()
@@ -122,7 +160,7 @@ namespace Rmc4.MqttOccupancy.Services
                                 chain.ChainPolicy.ExtraStore.Add(ca);
 
                                 var ok = chain.Build(serverCert);
-
+                                CrestronConsole.PrintLine($"[MQTT] TLS cert validation result: {ok}");
                                 // Optional: enforce hostname match (recommended)
                                 // For test labs you can skip when connecting by IP that is in SAN.
                                 // Implement a simple check on serverCert.GetNameInfo(X509NameType.DnsName, false)
@@ -130,7 +168,11 @@ namespace Rmc4.MqttOccupancy.Services
                                 return ok;
                             }
                         }
-                        catch { return false; }
+                        catch 
+                        {
+                            CrestronConsole.PrintLine("[MQTT] TLS cert validation exception.");
+                            return false; 
+                        }
                     });*/
                 }
                 else

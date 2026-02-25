@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Runtime;
 using System.Threading.Tasks;
 using static System.Windows.Forms.VisualStyles.VisualStyleElement;
+using MQTTnet.Diagnostics;
 
 namespace Rmc4.MqttOccupancy
 {
@@ -57,8 +58,8 @@ namespace Rmc4.MqttOccupancy
                     EventTopics =
                     {
                         // Need to decide which scenario is IN vs OUT:
-                        { "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1", EventAction.Increment },
-                        { "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2", EventAction.Decrement },
+                        { "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1", EventAction.Decrement },
+                        { "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2", EventAction.Increment },
                         { "axis/B8A44FBAFFD3/event/tns:onvif/Device/tns:axis/IO/VirtualPort/$source/port/1", EventAction.Trigger},
                         { "axis/B8A44FBAFFD3/event/connection", EventAction.Connect }
                     },
@@ -215,7 +216,7 @@ namespace Rmc4.MqttOccupancy
                 if (string.IsNullOrEmpty(args))
                 {
                     CrestronConsole.PrintLine($"MQTT debug is currently: {(_mqtt.DebugMode ? "ON" : "OFF")}");
-                    CrestronConsole.PrintLine("MqttDebug <on>|<off>|<status>");
+                    CrestronConsole.PrintLine("MqttDebug <on>|<off>|<status>|<log> [<log level>]");
                     return;
                 }
                 if (args.Equals("on", StringComparison.OrdinalIgnoreCase))
@@ -233,6 +234,17 @@ namespace Rmc4.MqttOccupancy
                 if (args.Equals("status", StringComparison.OrdinalIgnoreCase))
                 {
                     CrestronConsole.PrintLine($"MQTT debug is currently: {(_mqtt.DebugMode ? "ON" : "OFF")}");
+                    return;
+                }
+                if (args.StartsWith("log", StringComparison.OrdinalIgnoreCase))
+                {
+                    string[] strArgs = args.Split(' ');
+                    MqttNetLogLevel level = MqttNetLogLevel.Info;
+                    if (strArgs.Length > 1)
+                    {
+                        Enum.TryParse(strArgs[1], true, out level);
+                    }
+                    _mqtt.SetLogLevel(level);
                     return;
                 }
             }
