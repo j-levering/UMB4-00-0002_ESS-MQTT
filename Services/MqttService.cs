@@ -57,11 +57,11 @@ namespace Rmc4.MqttOccupancy.Services
 
                 // In scenario
                 EventTopics[$"axis/{mac}/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1"] =
-                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Decrement };
+                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Increment };
 
                 // Out scenario
                 EventTopics[$"axis/{mac}/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2"] =
-                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Increment };
+                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Decrement };
 
                 // Virtual port trigger
                 EventTopics[$"axis/{mac}/event/tns:onvif/Device/tns:axis/IO/VirtualPort/$source/port/1"] =
@@ -81,9 +81,8 @@ namespace Rmc4.MqttOccupancy.Services
 
         public void Publish(MqttNetLogLevel level, string source, string message, object[] parameters, Exception exception)
         {
-            //if (level < MinimumLogLevel) return;
-
-            // Verbose sources (comment out to include all)
+            if (level < MinimumLogLevel) return;
+            
             // if (source.Contains("PacketDispatcher") || source.Contains("MqttPacketBusyWait"))
             //     return;
 
