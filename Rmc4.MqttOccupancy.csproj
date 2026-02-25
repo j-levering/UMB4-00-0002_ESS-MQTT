@@ -149,6 +149,7 @@
   <ItemGroup>
     <Compile Include="ControlSystem.cs" />
     <Compile Include="Domain\AggregateOccupancyTracker.cs" />
+    <Compile Include="Domain\CameraConfiguration.cs" />
     <Compile Include="Domain\CameraOccupancyTracker.cs" />
     <Compile Include="Domain\OccupancyTracker.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

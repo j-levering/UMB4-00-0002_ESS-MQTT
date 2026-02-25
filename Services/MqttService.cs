@@ -34,12 +34,44 @@ namespace Rmc4.MqttOccupancy.Services
         public string Password { get; set; }
         public MqttProtocol ProtocolVersion { get; set; } = MqttProtocol.V311;
 
-        // Camera event topics: topic -> (cameraId, action)
+        // Camera configurations
+        public List<CameraConfiguration> Cameras { get; } = new List<CameraConfiguration>();
+
+        // Built topic mappings (topic -> event)
         public Dictionary<string, CameraEventTopic> EventTopics { get; } =
             new Dictionary<string, CameraEventTopic>(StringComparer.Ordinal);
 
         // Optional retained total topic
         public string CurrentTotalTopic { get; set; }
+
+        /// <summary>
+        /// Builds the MQTT event topic mappings from camera configurations.
+        /// </summary>
+        public void BuildEventTopics()
+        {
+            EventTopics.Clear();
+
+            foreach (var camera in Cameras)
+            {
+                var mac = camera.MacAddress;
+
+                // In scenario
+                EventTopics[$"axis/{mac}/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1"] =
+                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Decrement };
+
+                // Out scenario
+                EventTopics[$"axis/{mac}/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2"] =
+                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Increment };
+
+                // Virtual port trigger
+                EventTopics[$"axis/{mac}/event/tns:onvif/Device/tns:axis/IO/VirtualPort/$source/port/1"] =
+                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Trigger };
+
+                // Connection status
+                EventTopics[$"axis/{mac}/event/connection"] =
+                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Connect };
+            }
+        }
     }
 
     public sealed class CrestronMqttLogger : IMqttNetLogger

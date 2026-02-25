@@ -37,10 +37,48 @@ namespace Rmc4.MqttOccupancy
                 // 1) Domain: occupancy logic with multiple cameras
                 _tracker = new AggregateOccupancyTracker();
 
-                // Register cameras with their max thresholds
-                _tracker.RegisterCamera("Camera-Entrance", maxThreshold: 50);
-                _tracker.RegisterCamera("Camera-Exit", maxThreshold: 50);
-                _tracker.RegisterCamera("Camera-Main", maxThreshold: 100);
+                // 2) MQTT service configuration
+                _mqttSettings = new MqttSettings
+                {
+                    Host = "192.168.40.2",
+                    Port = 29241,
+                    UseTls = true,
+                    Username = "client",
+                    Password = "M!dp01nt2014",
+                    ProtocolVersion = MqttProtocol.V311,
+                    CurrentTotalTopic = null
+                };
+
+                // Configure cameras with their MAC addresses
+                _mqttSettings.Cameras.Add(new CameraConfiguration
+                {
+                    CameraId = "ESMS-Entrance",
+                    MacAddress = "B8A44FBAFFD3",
+                    MaxThreshold = 50
+                });
+
+                _mqttSettings.Cameras.Add(new CameraConfiguration
+                {
+                    CameraId = "ESMS-Rear",
+                    MacAddress = "B8A44FB53EF3",  
+                    MaxThreshold = 50
+                });
+
+                _mqttSettings.Cameras.Add(new CameraConfiguration
+                {
+                    CameraId = "IDF-Entrance",
+                    MacAddress = "B8A44F91BF9E",  
+                    MaxThreshold = 100
+                });
+
+                // Build event topic mappings from camera configs
+                _mqttSettings.BuildEventTopics();
+
+                // Register cameras in tracker
+                foreach (var camConfig in _mqttSettings.Cameras)
+                {
+                    _tracker.RegisterCamera(camConfig.CameraId, camConfig.MaxThreshold);
+                }
 
                 _tracker.TotalChanged += value =>
                 {
@@ -50,34 +88,8 @@ namespace Rmc4.MqttOccupancy
 
                 _tracker.CameraOccupancyChanged += (cameraId, count) =>
                 {
-                    if (_mqtt.DebugMode)
+                    if (_mqtt?.DebugMode ?? false)
                         CrestronConsole.PrintLine($"[Occupancy] {cameraId}: {count}");
-                };
-
-                // 2) MQTT service (configure your broker / topics here)
-                _mqttSettings = new MqttSettings
-                {
-                    Host = "192.168.40.2",
-                    Port = 29241,
-                    UseTls = true,
-                    Username = "client",
-                    Password = "M!dp01nt2014",
-                    ProtocolVersion = MqttProtocol.V311,
-
-                    // MQTT Topics: now includes camera ID
-                    EventTopics =
-                    {
-                        { "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1", 
-                            new CameraEventTopic { CameraId = "Camera-Entrance", Action = EventAction.Decrement } },
-                        { "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2", 
-                            new CameraEventTopic { CameraId = "Camera-Entrance", Action = EventAction.Increment } },
-                        { "axis/B8A44FBAFFD3/event/tns:onvif/Device/tns:axis/IO/VirtualPort/$source/port/1", 
-                            new CameraEventTopic { CameraId = "Camera-Entrance", Action = EventAction.Trigger } },
-                        { "axis/B8A44FBAFFD3/event/connection", 
-                            new CameraEventTopic { CameraId = "Camera-Entrance", Action = EventAction.Connect } }
-                    },
-
-                    CurrentTotalTopic = null
                 };
 
                 _mqtt = new MqttService(_mqttSettings, _tracker);
