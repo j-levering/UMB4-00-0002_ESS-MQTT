@@ -16,7 +16,7 @@ namespace Rmc4.MqttOccupancy
     public class ControlSystem : CrestronControlSystem
     {
         private MqttService _mqtt;
-        private AggregateOccupancyTracker _tracker;
+        private OccupancyTracker _tracker;  // Single tracker for area occupancy
         private MqttSettings _mqttSettings;
 
         private Ui.UiBinding _ui;
@@ -34,8 +34,8 @@ namespace Rmc4.MqttOccupancy
         {
             try
             {
-                // 1) Domain: occupancy logic with multiple cameras
-                _tracker = new AggregateOccupancyTracker();
+                // 1) Single tracker for area occupancy
+                _tracker = new OccupancyTracker();
 
                 // 2) MQTT service configuration
                 _mqttSettings = new MqttSettings
@@ -49,47 +49,38 @@ namespace Rmc4.MqttOccupancy
                     CurrentTotalTopic = null
                 };
 
-                // Configure cameras with their MAC addresses
+                // Configure cameras (for event routing, not per-camera tracking)
                 _mqttSettings.Cameras.Add(new CameraConfiguration
                 {
                     CameraId = "ESMS-Entrance",
                     MacAddress = "B8A44FBAFFD3",
-                    MaxThreshold = 50
+                    IncrementTopic = "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1",
+                    DecrementTopic = "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2"
                 });
 
                 _mqttSettings.Cameras.Add(new CameraConfiguration
                 {
                     CameraId = "ESMS-Rear",
-                    MacAddress = "B8A44FB53EF3",  
-                    MaxThreshold = 50
+                    MacAddress = "B8A44FB53EF3",
+                    IncrementTopic = "axis/B8A44FB53EF3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1",
+                    DecrementTopic = "axis/B8A44FB53EF3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario2"
                 });
 
                 _mqttSettings.Cameras.Add(new CameraConfiguration
                 {
                     CameraId = "IDF-Entrance",
-                    MacAddress = "B8A44F828D84",  
-                    MaxThreshold = 100
+                    MacAddress = "B8A44F828D84",
+                    IncrementTopic = "axis/B8A44F828D84/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1",
+                    DecrementTopic = "axis/B8A44F828D84/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario2"
                 });
 
                 // Build event topic mappings from camera configs
                 _mqttSettings.BuildEventTopics();
 
-                // Register cameras in tracker
-                foreach (var camConfig in _mqttSettings.Cameras)
+                _tracker.OccupancyChanged += value =>
                 {
-                    _tracker.RegisterCamera(camConfig.CameraId, camConfig.MaxThreshold);
-                }
-
-                _tracker.TotalChanged += value =>
-                {
-                    CrestronConsole.PrintLine($"[Occupancy] Total: {value}");
+                    CrestronConsole.PrintLine($"[Occupancy] Area Total: {value}");
                     _ui?.UpdateOccupancy(value);
-                };
-
-                _tracker.CameraOccupancyChanged += (cameraId, count) =>
-                {
-                    if (_mqtt?.DebugMode ?? false)
-                        CrestronConsole.PrintLine($"[Occupancy] {cameraId}: {count}");
                 };
 
                 _mqtt = new MqttService(_mqttSettings, _tracker);
@@ -98,7 +89,7 @@ namespace Rmc4.MqttOccupancy
                 // 3) UI binding
                 _ui = new Ui.UiBinding(deviceId: 0x03, this);
                 _ui.Initialize();
-                _ui.UpdateOccupancy(_tracker.Total);
+                _ui.UpdateOccupancy(_tracker.Current);
 
                 CrestronConsole.PrintLine("System initialized.");
             }
@@ -146,19 +137,11 @@ namespace Rmc4.MqttOccupancy
                     {
                         CrestronConsole.PrintLine("MQTT service is already running.");
                     }
-
                     return;
                 }
                 if (args.Equals("status", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (_mqtt == null)
-                    {
-                        CrestronConsole.PrintLine("MQTT broker is currently stopped.");
-                    }
-                    else
-                    {
-                        CrestronConsole.PrintLine("MQTT broker is currently running.");
-                    }
+                    CrestronConsole.PrintLine(_mqtt == null ? "MQTT broker is currently stopped." : "MQTT broker is currently running.");
                     return;
                 }
             }
@@ -172,38 +155,20 @@ namespace Rmc4.MqttOccupancy
         {
             try
             {
-                CrestronConsole.PrintLine($"Current Occupancy (Total): {_tracker.Total}");
-                
-                var cameraCounts = _tracker.CameraCounts;
-                foreach (var kvp in cameraCounts)
-                {
-                    CrestronConsole.PrintLine($"  {kvp.Key}: {kvp.Value}");
-                }
+                CrestronConsole.PrintLine($"Area Occupancy: {_tracker.Current}");
 
                 if (string.IsNullOrEmpty(args))
                 {
-                    CrestronConsole.PrintLine("MqttOccStat [set <camera-id> <value>]", "");
+                    CrestronConsole.PrintLine("MqttOccStat [set <value>]");
                     return;
                 }
-                else
+
+                string[] strArgs = args.Split(' ');
+                if (strArgs[0].Equals("set", StringComparison.OrdinalIgnoreCase) && strArgs.Length >= 2)
                 {
-                    string[] strArgs = args.Split(' ');
-                    if (strArgs[0].Equals("set", StringComparison.OrdinalIgnoreCase) && strArgs.Length >= 3)
-                    {
-                        string cameraId = strArgs[1];
-                        int value = int.Parse(strArgs[2]);
-                        
-                        if (_tracker.TryGetCamera(cameraId, out var camera))
-                        {
-                            camera.Override(value);
-                            CrestronConsole.PrintLine($"Camera '{cameraId}' occupancy set to: {value}");
-                        }
-                        else
-                        {
-                            CrestronConsole.PrintLine($"Camera '{cameraId}' not found.");
-                        }
-                        return;
-                    }
+                    int value = int.Parse(strArgs[1]);
+                    _tracker.Override(value);
+                    CrestronConsole.PrintLine($"Area occupancy set to: {value}");
                 }
             }
             catch (Exception ex)
@@ -221,11 +186,10 @@ namespace Rmc4.MqttOccupancy
                 CrestronConsole.PrintLine($" Port: {_mqttSettings.Port}");
                 CrestronConsole.PrintLine($" Use TLS: {_mqttSettings.UseTls}");
                 CrestronConsole.PrintLine($" Protocol Version: {_mqttSettings.ProtocolVersion}");
-                CrestronConsole.PrintLine(" Event Topics:");
-                foreach (var topic in _mqttSettings.EventTopics)
+                CrestronConsole.PrintLine(" Cameras:");
+                foreach (var cam in _mqttSettings.Cameras)
                 {
-                    CrestronConsole.PrintLine($"  {topic.Key}");
-                    CrestronConsole.PrintLine($"    => Camera: {topic.Value.CameraId}, Action: {topic.Value.Action}");
+                    CrestronConsole.PrintLine($"  {cam.CameraId} ({cam.MacAddress})");
                 }
                 CrestronConsole.PrintLine($" Current Total Topic: {_mqttSettings.CurrentTotalTopic ?? "None"}");
 
@@ -260,25 +224,19 @@ namespace Rmc4.MqttOccupancy
                 if (string.IsNullOrEmpty(args))
                 {
                     CrestronConsole.PrintLine($"MQTT debug is currently: {(_mqtt?.DebugMode ?? false ? "ON" : "OFF")}");
-                    CrestronConsole.PrintLine("MqttDebug <on>|<off>|<status>|<log> [<log level>]", "");
+                    CrestronConsole.PrintLine("MqttDebug <on>|<off>|<status>|<log> [<log level>]");
                     return;
                 }
                 if (args.Equals("on", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (_mqtt != null)
-                    {
-                        _mqtt.DebugMode = true;
-                        CrestronConsole.PrintLine("MQTT debug enabled.");
-                    }
+                    if (_mqtt != null) _mqtt.DebugMode = true;
+                    CrestronConsole.PrintLine("MQTT debug enabled.");
                     return;
                 }
                 if (args.Equals("off", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (_mqtt != null)
-                    {
-                        _mqtt.DebugMode = false;
-                        CrestronConsole.PrintLine("MQTT debug disabled.");
-                    }
+                    if (_mqtt != null) _mqtt.DebugMode = false;
+                    CrestronConsole.PrintLine("MQTT debug disabled.");
                     return;
                 }
                 if (args.Equals("status", StringComparison.OrdinalIgnoreCase))
@@ -291,13 +249,9 @@ namespace Rmc4.MqttOccupancy
                     string[] strArgs = args.Split(' ');
                     MqttNetLogLevel level = MqttNetLogLevel.Info;
                     if (strArgs.Length > 1)
-                    {
                         Enum.TryParse(strArgs[1], true, out level);
-                    }
                     if (_mqtt != null)
-                    {
                         _mqtt.SetLogLevel(level);
-                    }
                     return;
                 }
             }

@@ -53,23 +53,19 @@ namespace Rmc4.MqttOccupancy.Services
 
             foreach (var camera in Cameras)
             {
-                var mac = camera.MacAddress;
+                // Increment topic (object in scene)
+                if (!string.IsNullOrEmpty(camera.IncrementTopic))
+                {
+                    EventTopics[camera.IncrementTopic] =
+                        new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Increment };
+                }
 
-                // In scenario
-                EventTopics[$"axis/{mac}/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1"] =
-                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Increment };
-
-                // Out scenario
-                EventTopics[$"axis/{mac}/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2"] =
-                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Decrement };
-
-                // Virtual port trigger
-                EventTopics[$"axis/{mac}/event/tns:onvif/Device/tns:axis/IO/VirtualPort/$source/port/1"] =
-                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Trigger };
-
-                // Connection status
-                EventTopics[$"axis/{mac}/event/connection"] =
-                    new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Connect };
+                // Decrement topic (object out of scene)
+                if (!string.IsNullOrEmpty(camera.DecrementTopic))
+                {
+                    EventTopics[camera.DecrementTopic] =
+                        new CameraEventTopic { CameraId = camera.CameraId, Action = EventAction.Decrement };
+                }
             }
         }
     }
@@ -81,7 +77,7 @@ namespace Rmc4.MqttOccupancy.Services
 
         public void Publish(MqttNetLogLevel level, string source, string message, object[] parameters, Exception exception)
         {
-            if (level < MinimumLogLevel) return;
+            //if (level < MinimumLogLevel) return;
             
             // if (source.Contains("PacketDispatcher") || source.Contains("MqttPacketBusyWait"))
             //     return;
@@ -107,17 +103,17 @@ namespace Rmc4.MqttOccupancy.Services
     {
         public bool DebugMode { get; set; } = false;
         private readonly MqttSettings _cfg;
-        private readonly AggregateOccupancyTracker _tracker;
+        private readonly OccupancyTracker _tracker;  // Changed from AggregateOccupancyTracker
         private readonly IMqttClient _client;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly CrestronMqttLogger _logger;
 
-        public MqttService(MqttSettings cfg, AggregateOccupancyTracker tracker)
+        public MqttService(MqttSettings cfg, OccupancyTracker tracker)
         {
             _cfg = cfg;
             _tracker = tracker;
             _logger = new CrestronMqttLogger();
-            var factory = new MqttFactory(new CrestronMqttLogger());
+            var factory = new MqttFactory(_logger);
             _client = factory.CreateMqttClient();
 
             _client.ApplicationMessageReceivedAsync += OnMessageAsync;
@@ -247,37 +243,55 @@ namespace Rmc4.MqttOccupancy.Services
                 {
                     if (int.TryParse(payload.Trim(), out var v))
                     {
-                        // This would be used to override from an external source
-                        CrestronConsole.PrintLine($"[MQTT] Total override received: {v}");
+                        _tracker.Override(v);
+                        CrestronConsole.PrintLine($"[MQTT] Area occupancy override: {v}");
                         return;
                     }
                     var maybe = TryExtractIntFromJson(payload, "occupancy");
                     if (maybe.HasValue)
                     {
-                        CrestronConsole.PrintLine($"[MQTT] Total override received: {maybe.Value}");
+                        _tracker.Override(maybe.Value);
+                        CrestronConsole.PrintLine($"[MQTT] Area occupancy override: {maybe.Value}");
                     }
                     return;
                 }
 
                 if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Message received on topic: {topic}");
+                if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Payload: {payload}");
 
                 // Axis events: only act when "message.data.active" == "1" (or true)
                 bool becameActive = IsAxisActiveEvent(payload);
+                if(DebugMode) CrestronConsole.PrintLine($"[MQTT] becameActive: {becameActive}");
                 //if (!becameActive) return;        // remove filter for debugging
 
                 if (_cfg.EventTopics.TryGetValue(topic, out var eventTopic))
                 {
-                    var camera = _tracker.GetCamera(eventTopic.CameraId);
+                    if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Found event topic. Camera: {eventTopic.CameraId}, Action: {eventTopic.Action}");
+                    if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Area occupancy before action: {_tracker.Current}");
 
-                    if (eventTopic.Action == EventAction.Increment) camera.Increment();
-                    else if (eventTopic.Action == EventAction.Decrement) camera.Decrement();
+                    if (eventTopic.Action == EventAction.Increment) 
+                    {
+                        _tracker.Increment();
+                        if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Incremented. New area occupancy: {_tracker.Current}");
+                    }
+                    else if (eventTopic.Action == EventAction.Decrement)
+                    {
+                        if(DebugMode) CrestronConsole.PrintLine($"[MQTT] About to decrement from {_tracker.Current}");
+                        _tracker.Decrement();
+                        if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Decremented. New area occupancy: {_tracker.Current}");
+                    }
                     else if (eventTopic.Action == EventAction.Connect) CrestronConsole.PrintLine($"[MQTT] Camera {eventTopic.CameraId} connected\r\n");
                     else if (eventTopic.Action == EventAction.Trigger) CrestronConsole.PrintLine($"[MQTT] Camera {eventTopic.CameraId} trigger\r\n");
+                }
+                else
+                {
+                    if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Topic not found in EventTopics: {topic}");
                 }
             }
             catch (Exception ex)
             {
                 CrestronConsole.PrintLine("OnMessage error: " + ex.Message);
+                CrestronConsole.PrintLine("OnMessage error stack: " + ex.StackTrace);
             }
 
             await Task.CompletedTask;
