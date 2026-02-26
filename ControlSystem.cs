@@ -67,7 +67,7 @@ namespace Rmc4.MqttOccupancy
                 _mqttSettings.Cameras.Add(new CameraConfiguration
                 {
                     CameraId = "IDF-Entrance",
-                    MacAddress = "B8A44F91BF9E",  
+                    MacAddress = "B8A44F828D84",  
                     MaxThreshold = 100
                 });
 
