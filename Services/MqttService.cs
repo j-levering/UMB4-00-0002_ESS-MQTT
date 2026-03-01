@@ -78,7 +78,8 @@ namespace Rmc4.MqttOccupancy.Services
         public void Publish(MqttNetLogLevel level, string source, string message, object[] parameters, Exception exception)
         {
             //if (level < MinimumLogLevel) return;
-            
+            //ErrorLog.Notice("[MQTT] [{0}] {1}: {2}", level, source, message);
+
             // if (source.Contains("PacketDispatcher") || source.Contains("MqttPacketBusyWait"))
             //     return;
 
@@ -178,6 +179,8 @@ namespace Rmc4.MqttOccupancy.Services
                     o.WithAllowUntrustedCertificates(true);             // TEMP: accept untrusted
                     o.WithIgnoreCertificateChainErrors(true);           // TEMP: accept self-signed
                     o.WithIgnoreCertificateRevocationErrors(true);
+
+                    // have not been able to get cert validation working properly
                     o.WithCertificateValidationHandler(_ => true);      // TEMP: accept all
                     /*o.WithCertificateValidationHandler(ctx =>
                     {

@@ -24,10 +24,7 @@ namespace Rmc4.MqttOccupancy
         public ControlSystem() : base()
         {
             Thread.MaxNumberOfUserThreads = 20;
-            CrestronConsole.AddNewConsoleCommand(MqttConnect, "MqttConnect", "MqttConnect", ConsoleAccessLevelEnum.AccessOperator);
-            CrestronConsole.AddNewConsoleCommand(MqttOccStat, "MqttOccStat", "MqttOccStat", ConsoleAccessLevelEnum.AccessOperator);
-            CrestronConsole.AddNewConsoleCommand(MqttProps, "MqttProps", "MqttProps", ConsoleAccessLevelEnum.AccessOperator);
-            CrestronConsole.AddNewConsoleCommand(MqttDebug, "MqttDebug", "MqttDebug", ConsoleAccessLevelEnum.AccessOperator);
+            CrestronConsole.AddNewConsoleCommand(MqttCommand, "mqtt", "mqtt <connect|count|props|debug> [args]", ConsoleAccessLevelEnum.AccessOperator);
         }
 
         public override void InitializeSystem()
@@ -109,13 +106,54 @@ namespace Rmc4.MqttOccupancy
             }
         }
 
+        private void MqttCommand(string args)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(args))
+                {
+                    CrestronConsole.PrintLine("mqtt <connect|count|props|debug> [args]");
+                    return;
+                }
+
+                string[] tokens = args.Split(new[] { ' ' }, 2, StringSplitOptions.None);
+                string subcommand = tokens[0].ToLower();
+                string subargs = tokens.Length > 1 ? tokens[1] : string.Empty;
+
+                switch (subcommand)
+                {
+                    case "connect":
+                        MqttConnect(subargs);
+                        break;
+                    case "count":
+                        MqttCount(subargs);
+                        break;
+                    case "props":
+                        MqttProps(subargs);
+                        break;
+                    case "debug":
+                        MqttDebug(subargs);
+                        break;
+                    default:
+                        CrestronConsole.PrintLine($"Unknown mqtt subcommand: {subcommand}");
+                        CrestronConsole.PrintLine("mqtt <connect|occupancy|props|debug> [args]");
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                CrestronConsole.PrintLine("mqtt command error: " + ex.Message);
+            }
+        }
+
         private void MqttConnect(string args)
         {
             try
             {
                 if (string.IsNullOrEmpty(args))
                 {
-                    CrestronConsole.PrintLine("MqttConnect <start>|<stop>|<status>");
+                    CrestronConsole.PrintLine(_mqtt == null ? "MQTT broker is currently stopped." : "MQTT broker is currently running.");
+                    CrestronConsole.PrintLine("mqtt connect <start>|<stop>");
                     return;
                 }
                 if (args.Equals("stop", StringComparison.OrdinalIgnoreCase))
@@ -147,19 +185,19 @@ namespace Rmc4.MqttOccupancy
             }
             catch (Exception ex)
             {
-                CrestronConsole.PrintLine("MqttConnect error: " + ex.Message);
+                CrestronConsole.PrintLine("mqtt connect error: " + ex.Message);
             }
         }
 
-        private void MqttOccStat(string args)
+        private void MqttCount(string args)
         {
             try
             {
-                CrestronConsole.PrintLine($"Area Occupancy: {_tracker.Current}");
+                CrestronConsole.PrintLine($"Area Occupancy Count: {_tracker.Current}");
 
                 if (string.IsNullOrEmpty(args))
                 {
-                    CrestronConsole.PrintLine("MqttOccStat [set <value>]");
+                    CrestronConsole.PrintLine("mqtt count [set <value>]");
                     return;
                 }
 
@@ -168,12 +206,12 @@ namespace Rmc4.MqttOccupancy
                 {
                     int value = int.Parse(strArgs[1]);
                     _tracker.Override(value);
-                    CrestronConsole.PrintLine($"Area occupancy set to: {value}");
+                    CrestronConsole.PrintLine($"Area occupancy count set to: {value}");
                 }
             }
             catch (Exception ex)
             {
-                CrestronConsole.PrintLine("MqttOccStat error: " + ex.Message);
+                CrestronConsole.PrintLine("mqtt occupancy count error: " + ex.Message);
             }
         }
 
@@ -208,12 +246,12 @@ namespace Rmc4.MqttOccupancy
                         CrestronConsole.PrintLine($"MQTT Port set to: {_mqttSettings.Port}");
                         return;
                     }
-                    CrestronConsole.PrintLine("Settings modified. Please use `MqttConnect stop/start` to apply new settings.");
+                    CrestronConsole.PrintLine("Settings modified. Please use `mqtt connect stop/start` to apply new settings.");
                 }
             }
             catch (Exception ex)
             {
-                CrestronConsole.PrintLine("MqttProps error: " + ex.Message);
+                CrestronConsole.PrintLine("mqtt props error: " + ex.Message);
             }
         }
 
@@ -224,7 +262,7 @@ namespace Rmc4.MqttOccupancy
                 if (string.IsNullOrEmpty(args))
                 {
                     CrestronConsole.PrintLine($"MQTT debug is currently: {(_mqtt?.DebugMode ?? false ? "ON" : "OFF")}");
-                    CrestronConsole.PrintLine("MqttDebug <on>|<off>|<status>|<log> [<log level>]");
+                    CrestronConsole.PrintLine("mqtt debug <on>|<off>|<log> [<log level>]");
                     return;
                 }
                 if (args.Equals("on", StringComparison.OrdinalIgnoreCase))
@@ -250,14 +288,13 @@ namespace Rmc4.MqttOccupancy
                     MqttNetLogLevel level = MqttNetLogLevel.Info;
                     if (strArgs.Length > 1)
                         Enum.TryParse(strArgs[1], true, out level);
-                    if (_mqtt != null)
-                        _mqtt.SetLogLevel(level);
+                    _mqtt?.SetLogLevel(level);
                     return;
                 }
             }
             catch (Exception ex)
             {
-                CrestronConsole.PrintLine("MqttDebug error: " + ex.Message);
+                CrestronConsole.PrintLine("mqtt debug error: " + ex.Message);
             }
         }
     }
