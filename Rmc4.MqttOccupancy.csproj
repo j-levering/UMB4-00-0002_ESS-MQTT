@@ -152,6 +152,8 @@
     <Compile Include="Domain\CameraConfiguration.cs" />
     <Compile Include="Domain\CameraOccupancyTracker.cs" />
     <Compile Include="Domain\OccupancyTracker.cs" />
+    <Compile Include="Domain\Zone.cs" />
+    <Compile Include="Domain\ZoneManager.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Services\MqttService.cs" />
     <Compile Include="Ui\UiBinding.cs" />

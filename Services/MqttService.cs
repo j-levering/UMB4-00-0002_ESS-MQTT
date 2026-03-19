@@ -104,15 +104,24 @@ namespace Rmc4.MqttOccupancy.Services
     {
         public bool DebugMode { get; set; } = false;
         private readonly MqttSettings _cfg;
-        private readonly OccupancyTracker _tracker;  // Changed from AggregateOccupancyTracker
+        private readonly OccupancyTracker _tracker;  // Legacy: primary tracker for backward compatibility
+        private readonly ZoneManager _zoneManager;   // Zone-aware tracker
+        private readonly Dictionary<string, string> _cameraIdMap;  // Maps camera IDs to their zones
         private readonly IMqttClient _client;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly CrestronMqttLogger _logger;
 
         public MqttService(MqttSettings cfg, OccupancyTracker tracker)
+            : this(cfg, tracker, null, null)
+        {
+        }
+
+        public MqttService(MqttSettings cfg, OccupancyTracker tracker, ZoneManager zoneManager, Dictionary<string, string> cameraIdMap)
         {
             _cfg = cfg;
             _tracker = tracker;
+            _zoneManager = zoneManager;
+            _cameraIdMap = cameraIdMap ?? new Dictionary<string, string>();
             _logger = new CrestronMqttLogger();
             var factory = new MqttFactory(_logger);
             _client = factory.CreateMqttClient();
@@ -272,6 +281,7 @@ namespace Rmc4.MqttOccupancy.Services
                     if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Found event topic. Camera: {eventTopic.CameraId}, Action: {eventTopic.Action}");
                     if(DebugMode) CrestronConsole.PrintLine($"[MQTT] Area occupancy before action: {_tracker.Current}");
 
+                    // Update legacy tracker
                     if (eventTopic.Action == EventAction.Increment) 
                     {
                         _tracker.Increment();
@@ -285,6 +295,29 @@ namespace Rmc4.MqttOccupancy.Services
                     }
                     else if (eventTopic.Action == EventAction.Connect) CrestronConsole.PrintLine($"[MQTT] Camera {eventTopic.CameraId} connected\r\n");
                     else if (eventTopic.Action == EventAction.Trigger) CrestronConsole.PrintLine($"[MQTT] Camera {eventTopic.CameraId} trigger\r\n");
+
+                    // Update all zones this camera belongs to
+                    if (_zoneManager != null && !string.IsNullOrEmpty(eventTopic.CameraId))
+                    {
+                        var zonesForCamera = _zoneManager.GetZonesForCamera(eventTopic.CameraId);
+                        foreach (var zoneId in zonesForCamera)
+                        {
+                            var zone = _zoneManager.GetZone(zoneId);
+                            if (zone != null)
+                            {
+                                if (eventTopic.Action == EventAction.Increment)
+                                {
+                                    zone.Tracker.Increment();
+                                    if (DebugMode) CrestronConsole.PrintLine($"[MQTT] Zone '{zoneId}' occupancy incremented to: {zone.Tracker.Current}");
+                                }
+                                else if (eventTopic.Action == EventAction.Decrement)
+                                {
+                                    zone.Tracker.Decrement();
+                                    if (DebugMode) CrestronConsole.PrintLine($"[MQTT] Zone '{zoneId}' occupancy decremented to: {zone.Tracker.Current}");
+                                }
+                            }
+                        }
+                    }
                 }
                 else
                 {

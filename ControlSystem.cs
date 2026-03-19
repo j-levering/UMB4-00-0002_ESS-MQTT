@@ -6,6 +6,7 @@ using Rmc4.MqttOccupancy.Properties;
 using Rmc4.MqttOccupancy.Services;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime;
 using System.Threading.Tasks;
 using static System.Windows.Forms.VisualStyles.VisualStyleElement;
@@ -16,7 +17,8 @@ namespace Rmc4.MqttOccupancy
     public class ControlSystem : CrestronControlSystem
     {
         private MqttService _mqtt;
-        private OccupancyTracker _tracker;  // Single tracker for area occupancy
+        private OccupancyTracker _tracker;  // Single tracker for area occupancy (legacy)
+        private ZoneManager _zoneManager;   // Zone-aware tracker
         private MqttSettings _mqttSettings;
 
         private Ui.UiBinding _ui;
@@ -24,17 +26,25 @@ namespace Rmc4.MqttOccupancy
         public ControlSystem() : base()
         {
             Thread.MaxNumberOfUserThreads = 20;
-            CrestronConsole.AddNewConsoleCommand(MqttCommand, "mqtt", "mqtt <connect|count|props|debug> [args]", ConsoleAccessLevelEnum.AccessOperator);
+            CrestronConsole.AddNewConsoleCommand(MqttCommand, "mqtt", "mqtt <connect|count|props|debug|zones> [args]", ConsoleAccessLevelEnum.AccessOperator);
         }
 
         public override void InitializeSystem()
         {
             try
             {
-                // 1) Single tracker for area occupancy
+                // 1) Zone manager for multi-zone tracking
+                _zoneManager = new ZoneManager();
+
+                // Create zones
+                _zoneManager.CreateZone("Building");
+                _zoneManager.CreateZone("Floor1");
+                _zoneManager.CreateZone("Floor2");
+
+                // 2) Single tracker for area occupancy (legacy compatibility)
                 _tracker = new OccupancyTracker();
 
-                // 2) MQTT service configuration
+                // 3) MQTT service configuration
                 _mqttSettings = new MqttSettings
                 {
                     Host = "192.168.40.2",
@@ -74,16 +84,25 @@ namespace Rmc4.MqttOccupancy
                 // Build event topic mappings from camera configs
                 _mqttSettings.BuildEventTopics();
 
+                // Assign cameras to zones (example configuration)
+                // ESMS-Entrance and ESMS-Rear contribute to Building and Floor1
+                _zoneManager.AddCameraToZone("ESMS-Entrance", "Building");
+                _zoneManager.AddCameraToZone("ESMS-Entrance", "Floor1");
+                _zoneManager.AddCameraToZone("ESMS-Rear", "Building");
+                _zoneManager.AddCameraToZone("ESMS-Rear", "Floor1");
+                // IDF-Entrance contributes to Floor2 only
+                _zoneManager.AddCameraToZone("IDF-Entrance", "Floor2");
+
                 _tracker.OccupancyChanged += value =>
                 {
                     CrestronConsole.PrintLine($"[Occupancy] Area Total: {value}");
                     _ui?.UpdateOccupancy(value);
                 };
 
-                _mqtt = new MqttService(_mqttSettings, _tracker);
+                _mqtt = new MqttService(_mqttSettings, _tracker, _zoneManager, null);
                 Task.Run(_mqtt.StartAsync);
 
-                // 3) UI binding
+                // 4) UI binding
                 _ui = new Ui.UiBinding(deviceId: 0x03, this);
                 _ui.Initialize();
                 _ui.UpdateOccupancy(_tracker.Current);
@@ -112,7 +131,7 @@ namespace Rmc4.MqttOccupancy
             {
                 if (string.IsNullOrEmpty(args))
                 {
-                    CrestronConsole.PrintLine("mqtt <connect|count|props|debug> [args]");
+                    CrestronConsole.PrintLine("mqtt <connect|count|props|debug|zones> [args]");
                     return;
                 }
 
@@ -134,9 +153,12 @@ namespace Rmc4.MqttOccupancy
                     case "debug":
                         MqttDebug(subargs);
                         break;
+                    case "zones":
+                        MqttZones(subargs);
+                        break;
                     default:
                         CrestronConsole.PrintLine($"Unknown mqtt subcommand: {subcommand}");
-                        CrestronConsole.PrintLine("mqtt <connect|occupancy|props|debug> [args]");
+                        CrestronConsole.PrintLine("mqtt <connect|count|props|debug|zones> [args]");
                         break;
                 }
             }
@@ -295,6 +317,133 @@ namespace Rmc4.MqttOccupancy
             catch (Exception ex)
             {
                 CrestronConsole.PrintLine("mqtt debug error: " + ex.Message);
+            }
+        }
+
+        private void MqttZones(string args)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(args))
+                {
+                    CrestronConsole.PrintLine("mqtt zones <list|<zoneid> <count|cameras|add|remove>> [args]");
+                    return;
+                }
+
+                string[] tokens = args.Split(new[] { ' ' }, 2, StringSplitOptions.None);
+                string operation = tokens[0].ToLower();
+                string opargs = tokens.Length > 1 ? tokens[1] : string.Empty;
+
+                if (operation.Equals("list", StringComparison.OrdinalIgnoreCase))
+                {
+                    var allZones = _zoneManager.GetAllZones();
+                    if (!allZones.Any())
+                    {
+                        CrestronConsole.PrintLine("No zones configured.");
+                        return;
+                    }
+
+                    CrestronConsole.PrintLine("Zones:");
+                    foreach (var z in allZones)
+                    {
+                        var cameras = _zoneManager.GetCamerasForZone(z.ZoneId);
+                        CrestronConsole.PrintLine($"  {z.ZoneId}: count={z.Tracker.Current}, cameras={cameras.Count()}");
+                    }
+                    return;
+                }
+
+                // Parse zone operation: <zoneid> <subop> [subargs]
+                if (string.IsNullOrEmpty(opargs))
+                {
+                    CrestronConsole.PrintLine($"Zone '{operation}' requires a suboperation: count|cameras|add <cameraid>|remove <cameraid>");
+                    return;
+                }
+
+                string zoneId = operation;
+                var zone = _zoneManager.GetZone(zoneId);
+                if (zone == null)
+                {
+                    CrestronConsole.PrintLine($"Zone '{zoneId}' does not exist.");
+                    return;
+                }
+
+                tokens = opargs.Split(new[] { ' ' }, 2, StringSplitOptions.None);
+                string subop = tokens[0].ToLower();
+                string subopargs = tokens.Length > 1 ? tokens[1] : string.Empty;
+
+                switch (subop)
+                {
+                    case "count":
+                        if (string.IsNullOrEmpty(subopargs))
+                        {
+                            CrestronConsole.PrintLine($"Zone '{zoneId}' occupancy count: {zone.Tracker.Current}");
+                        }
+                        else if (subopargs.Equals("set", StringComparison.OrdinalIgnoreCase))
+                        {
+                            CrestronConsole.PrintLine("mqtt zones <zoneid> count set <value>");
+                        }
+                        else if (subopargs.StartsWith("set ", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string valueStr = subopargs.Substring(4).Trim();
+                            if (int.TryParse(valueStr, out int value))
+                            {
+                                zone.Tracker.Override(value);
+                                CrestronConsole.PrintLine($"Zone '{zoneId}' occupancy count set to: {value}");
+                            }
+                            else
+                            {
+                                CrestronConsole.PrintLine($"Invalid value: {valueStr}");
+                            }
+                        }
+                        break;
+
+                    case "cameras":
+                        var camerasInZone = _zoneManager.GetCamerasForZone(zoneId);
+                        if (!camerasInZone.Any())
+                        {
+                            CrestronConsole.PrintLine($"Zone '{zoneId}' has no cameras.");
+                        }
+                        else
+                        {
+                            CrestronConsole.PrintLine($"Zone '{zoneId}' cameras:");
+                            foreach (var cam in camerasInZone)
+                            {
+                                CrestronConsole.PrintLine($"  - {cam}");
+                            }
+                        }
+                        break;
+
+                    case "add":
+                        if (string.IsNullOrEmpty(subopargs))
+                        {
+                            CrestronConsole.PrintLine("mqtt zones <zoneid> add <cameraid>");
+                            return;
+                        }
+                        var cameraId = subopargs.Trim();
+                        _zoneManager.AddCameraToZone(cameraId, zoneId);
+                        CrestronConsole.PrintLine($"Camera '{cameraId}' added to zone '{zoneId}'.");
+                        break;
+
+                    case "remove":
+                        if (string.IsNullOrEmpty(subopargs))
+                        {
+                            CrestronConsole.PrintLine("mqtt zones <zoneid> remove <cameraid>");
+                            return;
+                        }
+                        var removeCameraId = subopargs.Trim();
+                        _zoneManager.RemoveCameraFromZone(removeCameraId, zoneId);
+                        CrestronConsole.PrintLine($"Camera '{removeCameraId}' removed from zone '{zoneId}'.");
+                        break;
+
+                    default:
+                        CrestronConsole.PrintLine($"Unknown zone operation: {subop}");
+                        CrestronConsole.PrintLine($"Zone '{zoneId}' operations: count|cameras|add <cameraid>|remove <cameraid>");
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                CrestronConsole.PrintLine("mqtt zones error: " + ex.Message);
             }
         }
     }
