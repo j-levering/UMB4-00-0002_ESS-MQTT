@@ -36,10 +36,16 @@ namespace Rmc4.MqttOccupancy
                 // 1) Zone manager for multi-zone tracking
                 _zoneManager = new ZoneManager();
 
-                // Create zones
+                // Create zones with join indices for UI
+                var buildingZone = new Zone { ZoneId = "Building", JoinIndex = 2 };
                 _zoneManager.CreateZone("Building");
+                _zoneManager.GetZone("Building").JoinIndex = 2;
+
                 _zoneManager.CreateZone("Floor1");
+                _zoneManager.GetZone("Floor1").JoinIndex = 3;
+
                 _zoneManager.CreateZone("Floor2");
+                _zoneManager.GetZone("Floor2").JoinIndex = 4;
 
                 // 2) Single tracker for area occupancy (legacy compatibility)
                 _tracker = new OccupancyTracker();
@@ -102,10 +108,21 @@ namespace Rmc4.MqttOccupancy
                 _mqtt = new MqttService(_mqttSettings, _tracker, _zoneManager, null);
                 Task.Run(_mqtt.StartAsync);
 
-                // 4) UI binding
-                _ui = new Ui.UiBinding(deviceId: 0x03, this);
+                // 4) UI binding - pass ZoneManager for zone updates
+                _ui = new Ui.UiBinding(deviceId: 0x03, this, _zoneManager);
                 _ui.Initialize();
                 _ui.UpdateOccupancy(_tracker.Current);
+
+                // 5) Subscribe to zone occupancy changes for UI updates
+                foreach (var zone in _zoneManager.GetAllZones())
+                {
+                    var capturedZoneId = zone.ZoneId;
+                    zone.Tracker.OccupancyChanged += value =>
+                    {
+                        CrestronConsole.PrintLine($"[Occupancy] Zone '{capturedZoneId}': {value}");
+                        _ui?.UpdateZoneOccupancy(capturedZoneId, value);
+                    };
+                }
 
                 CrestronConsole.PrintLine("System initialized.");
             }

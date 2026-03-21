@@ -176,6 +176,8 @@
       <DependentUpon>Settings.settings</DependentUpon>
       <DesignTimeSharedInput>True</DesignTimeSharedInput>
     </Compile>
+    <None Include="ZONE_IMPLEMENTATION.md" />
+    <None Include="ZONE_UI_INTEGRATION.md" />
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
