@@ -17,7 +17,6 @@ namespace Rmc4.MqttOccupancy
     public class ControlSystem : CrestronControlSystem
     {
         private MqttService _mqtt;
-        private OccupancyTracker _tracker;  // Single tracker for area occupancy (legacy)
         private ZoneManager _zoneManager;   // Zone-aware tracker
         private MqttSettings _mqttSettings;
 
@@ -33,24 +32,21 @@ namespace Rmc4.MqttOccupancy
         {
             try
             {
-                // 1) Zone manager for multi-zone tracking
+                // Zone manager
                 _zoneManager = new ZoneManager();
 
-                // Create zones with join indices for UI
-                var buildingZone = new Zone { ZoneId = "Building", JoinIndex = 2 };
-                _zoneManager.CreateZone("Building");
-                _zoneManager.GetZone("Building").JoinIndex = 2;
+                // Define zones (join indices start at 2)
+                var zones = new[] { "Building", "Floor1", "Floor2" };
+                uint joinStart = 2;
+                for (int i = 0; i < zones.Length; i++)
+                {
+                    _zoneManager.CreateZone(zones[i]);
+                    _zoneManager.GetZone(zones[i]).JoinIndex = joinStart + (uint)i;
+                }
 
-                _zoneManager.CreateZone("Floor1");
-                _zoneManager.GetZone("Floor1").JoinIndex = 3;
+                // No legacy global tracker. Area totals are computed from zones.
 
-                _zoneManager.CreateZone("Floor2");
-                _zoneManager.GetZone("Floor2").JoinIndex = 4;
-
-                // 2) Single tracker for area occupancy (legacy compatibility)
-                _tracker = new OccupancyTracker();
-
-                // 3) MQTT service configuration
+                // MQTT settings
                 _mqttSettings = new MqttSettings
                 {
                     Host = "192.168.40.2",
@@ -62,67 +58,75 @@ namespace Rmc4.MqttOccupancy
                     CurrentTotalTopic = null
                 };
 
-                // Configure cameras (for event routing, not per-camera tracking)
-                _mqttSettings.Cameras.Add(new CameraConfiguration
+                // Camera definitions
+                var cameras = new[]
                 {
-                    CameraId = "ESMS-Entrance",
-                    MacAddress = "B8A44FBAFFD3",
-                    IncrementTopic = "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1",
-                    DecrementTopic = "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2"
-                });
-
-                _mqttSettings.Cameras.Add(new CameraConfiguration
-                {
-                    CameraId = "ESMS-Rear",
-                    MacAddress = "B8A44FB53EF3",
-                    IncrementTopic = "axis/B8A44FB53EF3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1",
-                    DecrementTopic = "axis/B8A44FB53EF3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario2"
-                });
-
-                _mqttSettings.Cameras.Add(new CameraConfiguration
-                {
-                    CameraId = "IDF-Entrance",
-                    MacAddress = "B8A44F828D84",
-                    IncrementTopic = "axis/B8A44F828D84/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1",
-                    DecrementTopic = "axis/B8A44F828D84/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario2"
-                });
-
-                // Build event topic mappings from camera configs
-                _mqttSettings.BuildEventTopics();
-
-                // Assign cameras to zones (example configuration)
-                // ESMS-Entrance and ESMS-Rear contribute to Building and Floor1
-                _zoneManager.AddCameraToZone("ESMS-Entrance", "Building");
-                _zoneManager.AddCameraToZone("ESMS-Entrance", "Floor1");
-                _zoneManager.AddCameraToZone("ESMS-Rear", "Building");
-                _zoneManager.AddCameraToZone("ESMS-Rear", "Floor1");
-                // IDF-Entrance contributes to Floor2 only
-                _zoneManager.AddCameraToZone("IDF-Entrance", "Floor2");
-
-                _tracker.OccupancyChanged += value =>
-                {
-                    CrestronConsole.PrintLine($"[Occupancy] Area Total: {value}");
-                    _ui?.UpdateOccupancy(value);
+                    new CameraConfiguration
+                    {
+                        CameraId = "ESMS-Entrance",
+                        MacAddress = "B8A44FBAFFD3",
+                        IncrementTopic = "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario1",
+                        DecrementTopic = "axis/B8A44FBAFFD3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device2Scenario2"
+                    },
+                    new CameraConfiguration
+                    {
+                        CameraId = "ESMS-Rear",
+                        MacAddress = "B8A44FB53EF3",
+                        IncrementTopic = "axis/B8A44FB53EF3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1",
+                        DecrementTopic = "axis/B8A44FB53EF3/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario2"
+                    },
+                    new CameraConfiguration
+                    {
+                        CameraId = "IDF-Entrance",
+                        MacAddress = "B8A44F828D84",
+                        IncrementTopic = "axis/B8A44F828D84/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1",
+                        DecrementTopic = "axis/B8A44F828D84/event/tns:axis/CameraApplicationPlatform/ObjectAnalytics/Device1Scenario2"
+                    }
                 };
 
-                _mqtt = new MqttService(_mqttSettings, _tracker, _zoneManager, null);
-                Task.Run(_mqtt.StartAsync);
+                foreach (var cam in cameras) _mqttSettings.Cameras.Add(cam);
+                _mqttSettings.BuildEventTopics();
 
-                // 4) UI binding - pass ZoneManager for zone updates
+                // Associate cameras with zones (data-driven)
+                var cameraZoneMap = new Dictionary<string, string[]>
+                {
+                    { "ESMS-Entrance", new[] { "Building", "Floor1" } },
+                    { "ESMS-Rear", new[] { "Building", "Floor1" } },
+                    { "IDF-Entrance", new[] { "Floor2" } }
+                };
+
+                foreach (var kvp in cameraZoneMap)
+                {
+                    foreach (var zoneId in kvp.Value)
+                    {
+                        _zoneManager.AddCameraToZone(kvp.Key, zoneId);
+                    }
+                }
+
+                // UI binding
                 _ui = new Ui.UiBinding(deviceId: 0x03, this, _zoneManager);
                 _ui.Initialize();
-                _ui.UpdateOccupancy(_tracker.Current);
 
-                // 5) Subscribe to zone occupancy changes for UI updates
+                // Legacy area occupancy updated to UI
+                // Start MQTT (zone-aware)
+                _mqtt = new MqttService(_mqttSettings, _zoneManager);
+                Task.Run(_mqtt.StartAsync);
+
+                // Subscribe zones to UI updates
                 foreach (var zone in _zoneManager.GetAllZones())
                 {
-                    var capturedZoneId = zone.ZoneId;
+                    var zid = zone.ZoneId;
                     zone.Tracker.OccupancyChanged += value =>
                     {
-                        CrestronConsole.PrintLine($"[Occupancy] Zone '{capturedZoneId}': {value}");
-                        _ui?.UpdateZoneOccupancy(capturedZoneId, value);
+                        CrestronConsole.PrintLine($"[Occupancy] Zone '{zid}': {value}");
+                        _ui?.UpdateZoneOccupancy(zid, value);
                     };
                 }
+
+                // Initialize UI with current values (area total is sum of zones)
+                ushort total = 0;
+                foreach (var z in _zoneManager.GetAllZones()) total += z.Tracker.Current;
+                _ui.UpdateOccupancy(total);
 
                 CrestronConsole.PrintLine("System initialized.");
             }
@@ -207,7 +211,7 @@ namespace Rmc4.MqttOccupancy
                     if (_mqtt == null)
                     {
                         CrestronConsole.PrintLine("Connecting to MQTT broker...");
-                        _mqtt = new MqttService(_mqttSettings, _tracker);
+                        _mqtt = new MqttService(_mqttSettings, _zoneManager);
                         Task.Run(_mqtt.StartAsync);
                     }
                     else
@@ -232,20 +236,15 @@ namespace Rmc4.MqttOccupancy
         {
             try
             {
-                CrestronConsole.PrintLine($"Area Occupancy Count: {_tracker.Current}");
+                // Compute area total as sum of all zone trackers
+                ushort total = 0;
+                foreach (var z in _zoneManager.GetAllZones()) total += z.Tracker.Current;
+                CrestronConsole.PrintLine($"Area Occupancy Count: {total}");
 
                 if (string.IsNullOrEmpty(args))
                 {
-                    CrestronConsole.PrintLine("mqtt count [set <value>]");
+                    CrestronConsole.PrintLine("mqtt count (use `mqtt zones <zoneid> count set <value>` to set per-zone counts)");
                     return;
-                }
-
-                string[] strArgs = args.Split(' ');
-                if (strArgs[0].Equals("set", StringComparison.OrdinalIgnoreCase) && strArgs.Length >= 2)
-                {
-                    int value = int.Parse(strArgs[1]);
-                    _tracker.Override(value);
-                    CrestronConsole.PrintLine($"Area occupancy count set to: {value}");
                 }
             }
             catch (Exception ex)
